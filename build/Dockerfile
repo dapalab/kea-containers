@@ -14,7 +14,7 @@
 # One builder stage compiles Kea once per architecture. Every runtime image is
 # made from that one install tree, and they all share one base layer.
 
-ARG ALPINE_REF=alpine:3.24
+ARG ALPINE_REF=alpine:3.25
 ARG KEA_VERSION
 ARG SOURCE_URL=https://github.com/dapalab/kea-containers
 ARG REVISION
