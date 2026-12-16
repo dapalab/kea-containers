@@ -401,7 +401,11 @@ jobs:
           path: /tmp/digests
           pattern: digests-*
 
-      - name: Create manifest lists and apply tags
+      # Only the stamped tag is applied here. The moving tags (3.2, 3.2.1,
+      # 3.0-lts, ...) move in the last step, after the new images are checked
+      # and signed, so a failure anywhere in between leaves them on the last
+      # signed build. See D29.
+      - name: Create manifest lists under their stamped tags
         env:
           OWNER: ${{ github.repository_owner }}
           CREATED: ${{ needs.matrix.outputs.created }}
@@ -474,7 +478,13 @@ jobs:
                 exit 1
               fi
 
-              printf '%s\n' "${tags[@]}" > "$plan/${branch}-${img}.tags"
+              # The stamped tag is applied now; the rest wait for signing.
+              echo "$immutable" > "$plan/${branch}-${img}.stamped"
+              if ! printf '%s\n' "${tags[@]}" | grep -vxF "$immutable" \
+                     > "$plan/${branch}-${img}.moving"; then
+                echo "::error::no moving tags in the list for kea-${img} - nothing tagged"
+                exit 1
+              fi
               printf '%s\n' "${refs[@]}" > "$plan/${branch}-${img}.refs"
               echo "${img}" >> "$plan/${branch}.images"
             done
@@ -483,16 +493,14 @@ jobs:
 
           for branch in $(python3 -c "import json;print(' '.join(json.load(open('versions.json'))['branches']))"); do
             while read -r img; do
-              mapfile -t tags < "$plan/${branch}-${img}.tags"
+              stamped="$(cat "$plan/${branch}-${img}.stamped")"
               mapfile -t refs < "$plan/${branch}-${img}.refs"
-              targs=()
-              for t in "${tags[@]}"; do targs+=(--tag "$t"); done
 
               echo "::group::kea-${img} (${branch})"
-              printf '  tag: %s\n' "${tags[@]}"
+              printf '  tag: %s\n' "$stamped"
               printf '  arch: %s\n' "${refs[@]}"
 
-              docker buildx imagetools create "${targs[@]}" "${refs[@]}"
+              docker buildx imagetools create --tag "$stamped" "${refs[@]}"
 
               # Record the index digest. One signature on the index covers
               # every tag pointing at it (3.2.0-20260920-2244, 3.2.0 and 3.2
@@ -500,8 +508,16 @@ jobs:
               # somewhere else, because it belongs to the bytes. That's why the
               # stamped tag matters: after next week's rebuild, the signature
               # is still reachable through it, while 3.2.0 has moved on.
-              idx="$(docker buildx imagetools inspect "${tags[0]}" \
+              #
+              # The later steps check, sign and finally retag this digest, so
+              # nothing after this point can pick up a different build.
+              idx="$(docker buildx imagetools inspect "$stamped" \
                        --format '{{.Manifest.Digest}}')"
+              case "$idx" in
+                sha256:*) ;;
+                *) echo "::error::no index digest for ${stamped}"; exit 1 ;;
+              esac
+              echo "$idx" > "$plan/${branch}-${img}.index"
               echo "${REGISTRY}/${OWNER}/kea-${img}@${idx}" >> /tmp/sign-refs.txt
               echo "  index: ${idx}"
               echo "::endgroup::"
@@ -516,7 +532,9 @@ jobs:
           fail=0
           for branch in $(python3 -c "import json;print(' '.join(json.load(open('versions.json'))['branches']))"); do
             for img in $(./scripts/matrix.py images "$branch"); do
-              ref="${REGISTRY}/${OWNER}/kea-${img}:${branch}"
+              # The new build, by digest: the moving tags (:${branch} and the
+              # rest) still point at the previous build until the last step.
+              ref="${REGISTRY}/${OWNER}/kea-${img}@$(cat "/tmp/fuse-plan/${branch}-${img}.index")"
               got="$(docker buildx imagetools inspect --raw "$ref" \
                      | jq -r '[.manifests[].platform | select(.os=="linux") |
                               "\(.architecture)"] | sort | unique | join(",")')"
@@ -533,7 +551,7 @@ jobs:
       # The SPDX document in each image is checked before publishing (smoke
       # gate 2), but that only shows the input is there, not that buildx
       # merged it into the SBOM it published. This checks what people actually
-      # get: the SBOM on the tag they pull lists Kea, at the right version.
+      # get: the SBOM on the image they'll pull lists Kea, at the right version.
       #
       # Before this, the published SBOM for kea-dhcp4:3.2 listed 25 apk
       # packages and didn't mention Kea at all (D23).
@@ -546,7 +564,9 @@ jobs:
           for branch in $(python3 -c "import json;print(' '.join(json.load(open('versions.json'))['branches']))"); do
             kea="$(python3 -c "import json,sys;print(json.load(open('versions.json'))['branches'][sys.argv[1]]['kea'])" "$branch")"
             for img in $(./scripts/matrix.py images "$branch"); do
-              ref="${REGISTRY}/${OWNER}/kea-${img}:${branch}"
+              # The new build, by digest: the moving tags (:${branch} and the
+              # rest) still point at the previous build until the last step.
+              ref="${REGISTRY}/${OWNER}/kea-${img}@$(cat "/tmp/fuse-plan/${branch}-${img}.index")"
               got="$(docker buildx imagetools inspect "$ref" --format '{{ json .SBOM }}' \
                      | jq -r --arg v "$kea" '
                          [.. | objects | select(.name? == "kea") | .versionInfo]
@@ -561,7 +581,7 @@ jobs:
           done
           exit "$fail"
 
-      # Signing comes last, after the images are confirmed multi-arch. A
+      # Signing comes after the images are confirmed multi-arch. A
       # signature says "this repository's CI produced these bytes", so it
       # shouldn't go on an image we haven't yet confirmed was put together
       # correctly.
@@ -593,9 +613,24 @@ jobs:
             printf '%s\n' "$ref" "${platforms[@]/#/${repo}@}" >> /tmp/sign-subjects.txt
           done < /tmp/sign-refs.txt
 
+          # Retried, because Sigstore's public services have bad minutes: on
+          # 2026-12-14 Rekor answered 502 ("try again in 30 seconds") and
+          # cosign gave up after its own two quick attempts. Signing again
+          # after a failure is harmless; at worst there are two signatures on
+          # one digest, and either one verifies.
           while read -r subject; do
             echo "::group::sign $subject"
-            cosign sign "$subject"
+            for attempt in 1 2 3 4; do
+              if cosign sign "$subject"; then
+                break
+              fi
+              if [ "$attempt" -eq 4 ]; then
+                echo "::error::signing failed 4 times: $subject"
+                exit 1
+              fi
+              echo "::warning::signing attempt ${attempt} failed, retrying in 45s: $subject"
+              sleep 45
+            done
             echo "::endgroup::"
           done < /tmp/sign-subjects.txt
 
@@ -617,4 +652,46 @@ jobs:
             fi
           done < /tmp/sign-subjects.txt
           echo "::endgroup::"
+          exit "$fail"
+
+      # Last, and only once everything above has passed: point the moving tags
+      # (3.2, 3.2.1, 3.0-lts, ...) at the new, signed images. Until now they
+      # were still on the previous build, which was signed too. So if a check,
+      # the signing service or the registry fails above, people keep pulling a
+      # signed image rather than an unsigned one. On 2026-12-14 that is what
+      # went wrong: the tags moved first, signing then failed, and 9 of 10
+      # moving tags pointed at unsigned images. See D29.
+      #
+      # A single index given to `imagetools create` is copied byte for byte,
+      # so its digest, and with it the signature, carries over. We check that
+      # rather than rely on it: every tag must resolve to the digest we signed.
+      - name: Move the version tags to the signed images
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          plan=/tmp/fuse-plan
+          fail=0
+          for branch in $(python3 -c "import json;print(' '.join(json.load(open('versions.json'))['branches']))"); do
+            while read -r img; do
+              idx="$(cat "$plan/${branch}-${img}.index")"
+              mapfile -t tags < "$plan/${branch}-${img}.moving"
+              targs=()
+              for t in "${tags[@]}"; do targs+=(--tag "$t"); done
+
+              echo "::group::kea-${img} (${branch}) -> ${idx}"
+              docker buildx imagetools create "${targs[@]}" \
+                "${REGISTRY}/${OWNER}/kea-${img}@${idx}"
+              for t in "${tags[@]}"; do
+                got="$(docker buildx imagetools inspect "$t" --format '{{.Manifest.Digest}}')"
+                if [ "$got" = "$idx" ]; then
+                  echo "  ok    $t"
+                else
+                  echo "::error::$t resolves to $got, not the signed ${idx}"
+                  fail=1
+                fi
+              done
+              echo "::endgroup::"
+            done < "$plan/${branch}.images"
+          done
           exit "$fail"
