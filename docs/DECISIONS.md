@@ -45,6 +45,8 @@ Upstream facts were checked on **2026-09-19** unless an entry says otherwise.
 | [D25](#d25--what-gets-signed) | What gets signed |
 | [D26](#d26--making-the-package-collector-trustworthy) | Making the package collector trustworthy |
 | [D27](#d27--check-every-image-before-tagging-any) | Check every image before tagging any |
+| [D28](#d28--upgrade-alpines-own-packages-on-every-build) | Upgrade Alpine's own packages on every build |
+| [D29](#d29--sign-before-moving-the-tags) | Sign before moving the tags |
 
 ### A lesson that runs through all of this
 
@@ -1281,8 +1283,9 @@ issue for anything High or above, or if the scan itself couldn't run.
 **Why scan what's published, not the build.** A build-time scan answers "was
 it clean when we built it?". The more useful question is "is what people are
 pulling right now affected?", and the answers drift apart as soon as a new
-Alpine CVE appears after a build. The weekly rebuild fixes that; this tells
-us how far behind things get in the meantime.
+Alpine CVE appears after a build. The weekly rebuild fixes that (but only
+since D28; before then it didn't, for most packages); this tells us how far
+behind things get in the meantime.
 
 **Why grype and not trivy: we measured.** Against an SBOM naming Kea 1.4.0,
 which has known CVEs:
@@ -1548,9 +1551,92 @@ stop it part-way. The registry has no way to update several tags as one
 transaction, so this is as small as the window gets. Please don't read this
 entry as a guarantee.
 
+**Since D29**, the second pass only applies the stamped tags. The moving tags
+follow in a separate pass at the very end of `fuse`, once everything is
+signed. The same caveat applies to that pass.
+
 **The stamp has to stay a `matrix` job output.** The "stamped tag already
 exists" error suggests "Re-run all jobs". That advice only works because
 re-running all jobs re-runs `matrix`, which makes a fresh stamp, while "Re-run
 failed jobs" reuses the old one. A comment next to the stamp now explains
 this, because moving the stamp closer to `fuse` looks like a tidy-up, and it
 would quietly make that advice wrong.
+
+## D28 — Upgrade Alpine's own packages on every build
+
+**Decision.** The `builder` and `runtime-base` stages run `apk upgrade`
+before anything else.
+
+**Why.** The weekly rebuild was meant to bring Alpine security fixes in
+between Kea releases (D10, D24). For most packages it didn't. `apk add` never
+upgrades a package that's already installed, so everything that ships inside
+the Alpine base image (busybox, OpenSSL, zlib, apk-tools) stayed at whatever
+version that base image was built with. Only the packages we add on top were
+fresh. The base image itself is pinned by digest, and the official image
+isn't republished for every fix, so Renovate had nothing to update either.
+
+We found this on 2026-12-16, when the daily scan (issue #4) listed 206
+findings at High or above, nearly all with fixes available. Inside the
+published `kea-dhcp4:3.2`, built two days earlier, `apk upgrade --simulate`
+wanted to upgrade:
+
+| Package | Shipped | Fixed in Alpine 3.24 |
+|---|---|---|
+| `zlib` | 1.3.2-r1 | 1.4-r0 (CVE-2026-4738, Critical) |
+| `libcrypto3`, `libssl3` | 3.5.9-r0 | 3.5.10-r0 |
+| `busybox`, `busybox-binsh`, `ssl_client` | 1.37.0-r31 | 1.37.0-r34 |
+| `apk-tools`, `libapk` | 3.0.9-r0 | 3.0.12-r0 |
+
+The pinned base digest was still the newest `alpine:3.24` Docker had
+published, so the weekly rebuild had faithfully rebuilt on the same stale
+base every week.
+
+**Why in `builder` too.** So Kea is compiled against the same OpenSSL that
+`runtime-base` ships, rather than the base image's older one.
+
+**What about reproducible builds?** The base digest pin still fixes the
+starting point. The builds were never byte-for-byte reproducible anyway,
+because `apk add` always installs the newest package in the repository (and
+DL3018 is ignored on purpose, for the same reason). `apk upgrade` just treats
+the base image's packages the same way.
+
+## D29 — Sign before moving the tags
+
+**Decision.** `fuse` pushes each new multi-arch image under its stamped tag
+only. The multi-arch and SBOM checks and the signing all work on that digest.
+The moving tags (`3.2`, `3.2.1`, `3.0`, `3.0-lts`, ...) move in a final step,
+and only if everything before it passed. That step checks that every moving
+tag resolves to exactly the digest that was signed. `cosign sign` is retried
+up to four times, 45 seconds apart.
+
+**Why.** On 2026-12-14 the weekly rebuild moved every tag, then started
+signing. After signing `kea-dhcp4:3.2`, Sigstore's Rekor service answered 502
+("try again in 30 seconds"), cosign gave up after its own two quick attempts,
+and the job stopped. Nine of the ten moving tags were left pointing at images
+with no signature, so `cosign verify` on them failed for anyone following
+[image-security.md](image-security.md). We checked this in the registry: no
+`sha256-<hex>` signature tag for those digests, while the previous builds'
+digests all had one. The re-run then failed in lint, on a Docker Hub error
+unrelated to any of this.
+
+**Tested against a local registry.** The `fuse` steps were taken from
+`build.yml` as written and run against `registry:2`, with a stand-in `cosign`:
+
+| Run | Signing service | Result |
+|---|---|---|
+| New steps | fails twice, then works | retried, 27 subjects signed, moving tags on the new digest |
+| New steps | down for the whole run | step fails; stamped tag exists, **moving tags stay on the previous signed build** |
+| Old steps (control) | down for the whole run | step fails; **moving tags on the unsigned build**, as on 2026-12-14 |
+
+**Why moving the tags doesn't break the signature.** `docker buildx
+imagetools create` with a single index as its source copies it byte for byte,
+attestation manifests included, so the digest is unchanged and the
+signature, which belongs to the digest, still applies. We checked this
+against a registry rather than assume it, and the workflow checks it again on
+every run.
+
+**What's left.** A stamped tag can exist without a signature if a run fails
+after pushing it. That's unavoidable, because cosign signs something already
+in the registry. [image-security.md](image-security.md) explains it. The
+final retagging pass can still stop part-way on a registry error (see D27),
+but every tag it leaves behind points at a signed image.

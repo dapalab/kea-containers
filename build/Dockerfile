@@ -28,7 +28,9 @@ FROM ${ALPINE_REF} AS builder
 ARG KEA_VERSION
 ARG BUILD_JOBS=3
 
-RUN apk add --no-cache \
+# apk upgrade first, so Kea is compiled against the same OpenSSL and other
+# libraries that runtime-base will ship. See the note there and D28.
+RUN apk upgrade --no-cache && apk add --no-cache \
         build-base meson ninja-build pkgconf \
         boost-dev log4cplus-dev openssl-dev \
         mariadb-connector-c-dev libpq-dev \
@@ -127,15 +129,19 @@ FROM ${ALPINE_REF} AS db-clients
 # pipefail matters below: without it, a failing psql or apk in a pipeline
 # would be hidden by a successful sed, and the version check would pass.
 SHELL ["/bin/ash", "-o", "pipefail", "-c"]
-# Alpine carries postgresql16, 17 and 18 side by side and changes the
-# recommended one over time, so a hardcoded version would go stale. Match it
-# to the libpq that runtime-base installs, and check that they match: a psql
-# that disagrees with the library the servers use would be confusing for
-# someone already debugging a database problem.
+# Alpine carries several PostgreSQL versions side by side (17, 18 and 19 on
+# 3.25) and changes which one provides `libpq` from release to release, so a
+# hardcoded version goes stale: postgresql18-client broke on Alpine 3.25, whose
+# libpq is 19. Instead, install the libpq that runtime-base installs, read its
+# major version, and install the client that matches it. Then check that they
+# match: a psql that disagrees with the library the servers use would be
+# confusing for someone already debugging a database problem.
 RUN set -eux; \
-    apk add --no-cache mariadb-client postgresql18-client; \
-    psql_major="$(psql --version | sed -nE 's/.* ([0-9]+)\..*/\1/p')"; \
+    apk add --no-cache libpq; \
     libpq_major="$(apk list --installed libpq | sed -nE 's/^libpq-([0-9]+)\..*/\1/p' | head -1)"; \
+    test -n "${libpq_major}"; \
+    apk add --no-cache mariadb-client "postgresql${libpq_major}-client"; \
+    psql_major="$(psql --version | sed -nE 's/.* ([0-9]+)\..*/\1/p')"; \
     echo "psql major=${psql_major}  libpq major=${libpq_major}"; \
     test -n "${psql_major}"; \
     test "${psql_major}" = "${libpq_major}"
@@ -176,7 +182,13 @@ LABEL org.opencontainers.image.source="${SOURCE_URL}" \
       org.opencontainers.image.vendor="dapalab (unofficial community build)" \
       org.opencontainers.image.description="Unofficial multi-arch container image for ISC Kea DHCP ${KEA_VERSION}, built from PGP-verified upstream source. Not affiliated with or endorsed by Internet Systems Consortium."
 
+# apk upgrade is what makes the weekly rebuild deliver Alpine security fixes.
+# `apk add` never upgrades a package that's already installed, so without it
+# everything that comes with the Alpine base image (busybox, OpenSSL, zlib,
+# apk-tools) stays at whatever version that image was built with, however new
+# the fix in Alpine's repository. See D28.
 RUN set -eux; \
+    apk upgrade --no-cache; \
     apk add --no-cache libstdc++ log4cplus libcrypto3 libssl3 tzdata \
         netcat-openbsd mariadb-connector-c libpq; \
     addgroup -S -g "${KEA_GID}" kea; \

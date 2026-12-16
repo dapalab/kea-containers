@@ -78,6 +78,13 @@ multi-arch image is signed, and so are its `linux/amd64` and `linux/arm64`
 images, so `ghcr.io/dapalab/kea-dhcp4@sha256:<arm64 digest>` works with the
 same command.
 
+**Found a stamped tag that doesn't verify?** That can happen if a build stopped
+part-way, for example because Sigstore was briefly unavailable. The stamped
+tag is pushed first, so the images can be checked and signed by digest. The
+other tags (`3.2`, `3.2.1`, `3.0-lts` and so on) only move once that has
+succeeded, so they always point at a signed image. Skip the unsigned one and
+use a moving tag, or an earlier stamped tag that verifies.
+
 ## What's inside: SBOM and provenance
 
 Each image carries a software bill of materials (SBOM) and a build provenance
