@@ -115,15 +115,12 @@ RUN set -eux; \
     install -D -m 0644 AUTHORS /stage/usr/share/licenses/kea/AUTHORS
 
 ###############################################################################
-# db-clients - where the two command-line clients kea-admin uses come from
+# db-clients - where kea-admin's PostgreSQL client comes from
 #
-# kea-admin calls `mysql` (in 30 places) and `psql` (in 5). The full
-# mariadb-client package is 65 MB, because it's seven similar ~5 MB tools
-# (mariadb-dump, mariadb-check, mariadb-import, ...) that kea-admin never uses.
-# Copying just the two it needs costs 8.8 MB.
-#
-# Their other dependencies (libcrypto, libssl, libstdc++, libz, libgcc) are
-# already in runtime-base, so they add nothing.
+# kea-admin calls `mysql` (in 30 places) and `psql` (in 5). psql is copied
+# from here as a bare binary; its dependencies are already in runtime-base.
+# The MariaDB client used to be copied the same way. It's now installed as a
+# package in the tools stage, so scanners can identify it (D30).
 ###############################################################################
 FROM ${ALPINE_REF} AS db-clients
 # pipefail matters below: without it, a failing psql or apk in a pipeline
@@ -140,7 +137,7 @@ RUN set -eux; \
     apk add --no-cache libpq; \
     libpq_major="$(apk list --installed libpq | sed -nE 's/^libpq-([0-9]+)\..*/\1/p' | head -1)"; \
     test -n "${libpq_major}"; \
-    apk add --no-cache mariadb-client "postgresql${libpq_major}-client"; \
+    apk add --no-cache "postgresql${libpq_major}-client"; \
     psql_major="$(psql --version | sed -nE 's/.* ([0-9]+)\..*/\1/p')"; \
     echo "psql major=${psql_major}  libpq major=${libpq_major}"; \
     test -n "${psql_major}"; \
@@ -348,10 +345,26 @@ COPY --from=builder /stage/usr/share/kea/scripts/ /usr/share/kea/scripts/
 # The command-line clients kea-admin needs. `mysql` is MariaDB's
 # compatibility name for the same binary; it prints a deprecation notice on
 # stderr only, so kea-admin's parsing of stdout isn't affected.
-RUN apk add --no-cache libncursesw readline
-COPY --from=db-clients /usr/bin/mariadb /usr/bin/mariadb
+#
+# The MariaDB client is installed as the Alpine package and then trimmed to
+# the two names kea-admin calls, rather than copied in as a bare binary. The
+# package record is what tells scanners `mariadb` is Alpine's mariadb-client.
+# Without it they guess from the binary, and the guess included "Oracle MySQL
+# 11.8.10", which drew Oracle MySQL CVEs that don't apply to MariaDB: 4 High
+# and 42 Medium false findings in the daily scan, and in the published SBOM.
+# The trimmed programs (mariadb-dump, mariadb-check, ...) are ~30 MB that
+# kea-admin never uses. --no-cache on `apk info` too, or it quietly downloads
+# 3 MB of package index into the image. See D30.
+SHELL ["/bin/ash", "-o", "pipefail", "-c"]
+RUN set -eux; \
+    apk add --no-cache libncursesw readline mariadb-client; \
+    apk info --no-cache -qL mariadb-client | grep . | sed 's#^#/#' \
+      | grep -v -x -e /usr/bin/mariadb -e /usr/bin/mysql | xargs rm -f; \
+    test -x /usr/bin/mariadb; \
+    test "$(readlink /usr/bin/mysql)" = mariadb; \
+    test ! -e /usr/bin/mariadb-dump; \
+    mysql --version
 COPY --from=db-clients /usr/bin/psql    /usr/bin/psql
-RUN ln -sf /usr/bin/mariadb /usr/bin/mysql
 RUN set -eux; \
     apk add --no-cache --virtual .setcap libcap; \
     setcap cap_net_raw,cap_net_bind_service=+ep /usr/sbin/perfdhcp; \
