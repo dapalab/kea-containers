@@ -163,3 +163,36 @@ jobs:
           else
             gh issue create --title "$title" --label "$labels" --body-file scan-report.md
           fi
+
+      # Close what this scan has shown to be resolved. Without this, a clean
+      # scan changed nothing, and the issue went on saying the published
+      # images had vulnerabilities after they'd been fixed (issue #4 on
+      # 2026-12-17).
+      #   clean (0)     -> close "found" and "broken"
+      #   findings (2)  -> close "broken": the scan is working again
+      #   broken (1)    -> close nothing; we can't tell what's true
+      # If anything turns up later, the step above opens a fresh issue.
+      - name: Close tracking issues this scan resolved
+        if: steps.scan.outputs.code == '0' || steps.scan.outputs.code == '2'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CODE: ${{ steps.scan.outputs.code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # close_open <exact title> <comment>
+          close_open() {
+            local n
+            for n in $(gh issue list --state open --label scan --limit 100 \
+                         --json number,title --jq ".[] | select(.title == \"$1\") | .number"); do
+              echo "Closing #$n ($1)"
+              gh issue close "$n" --reason completed --comment "$2"
+            done
+          }
+
+          if [ "$CODE" = "0" ]; then
+            close_open "Vulnerabilities found in published images" \
+              "Resolved: the latest scan found nothing at High or above in the published images. ([Scan run]($RUN_URL)) A new issue will open if anything turns up again."
+          fi
+          close_open "Vulnerability scan is broken" \
+            "Resolved: the scan ran successfully again. ([Scan run]($RUN_URL))"

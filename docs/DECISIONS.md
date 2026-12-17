@@ -1299,6 +1299,12 @@ The tests now check for the *expected message*, not just a failure.
 **Decision.** A daily workflow scans the **published** images and opens an
 issue for anything High or above, or if the scan itself couldn't run.
 
+**And closes it when that's no longer true (2026-12-17).** Until then a clean
+scan did nothing, so issue #4 kept saying the images had vulnerabilities
+after D28 and D30 had fixed them. Now a clean scan closes the "found" issue,
+and any successful scan closes the "scan is broken" one. A broken scan closes
+nothing, because it can't tell what's true.
+
 **Why scan what's published, not the build.** A build-time scan answers "was
 it clean when we built it?". The more useful question is "is what people are
 pulling right now affected?", and the answers drift apart as soon as a new
