@@ -6,7 +6,8 @@
 # Six gates, each proving a little more than the last:
 #   1. -V              the binary runs and reports its version
 #   2. -W              the build report shows the expected crypto backend,
-#                      the MySQL/PostgreSQL hooks load, and the SBOM is there
+#                      the MySQL/PostgreSQL hooks load, kea-tools' mysql and
+#                      psql clients run, and the SBOM is there
 #   3. -t <config>     a real configuration parses
 #   4. perfdhcp        a full DHCPv4 exchange (DORA) completes
 #   5. every image     each published image starts and reports healthy
@@ -156,6 +157,23 @@ for be in mysql pgsql; do
 
   pass "$type backend: hook present, links $clientlib, loads cleanly"
 done
+
+# kea-admin shells out to `mysql` and `psql` in kea-tools. Run both the way
+# people will, as the image's own non-root user. The build runs them as root,
+# which wouldn't catch a client that only root can run. `mysql` must also be
+# MariaDB from Alpine's package, not a stray copy: that package record is
+# what keeps scanners from mistaking it for Oracle MySQL (D30).
+for client in mysql psql; do
+  out="$(docker run --rm --entrypoint "$client" "$TOOLS_IMAGE" --version 2>/dev/null)" \
+    || fail "kea-tools: '$client --version' failed as the image's user"
+  printf '%s\n' "$out" | sed 's/^/        /'
+  if [ "$client" = mysql ] && ! grep -q 'MariaDB' <<<"$out"; then
+    fail "kea-tools: mysql is not the MariaDB client"
+  fi
+done
+docker run --rm --entrypoint apk "$TOOLS_IMAGE" info -e mariadb-client >/dev/null \
+  || fail "kea-tools: mariadb-client package record missing - scanners will guess again (D30)"
+pass "kea-tools: mysql (MariaDB, from mariadb-client) and psql run as the image's user"
 
 ###############################################################################
 info "Gate 3: config validation (-t)"

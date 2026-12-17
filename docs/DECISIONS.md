@@ -47,6 +47,7 @@ Upstream facts were checked on **2026-09-19** unless an entry says otherwise.
 | [D27](#d27--check-every-image-before-tagging-any) | Check every image before tagging any |
 | [D28](#d28--upgrade-alpines-own-packages-on-every-build) | Upgrade Alpine's own packages on every build |
 | [D29](#d29--sign-before-moving-the-tags) | Sign before moving the tags |
+| [D30](#d30--install-the-mariadb-client-as-a-package) | Install the MariaDB client as a package |
 
 ### A lesson that runs through all of this
 
@@ -603,6 +604,10 @@ Their other dependencies (`libcrypto`, `libssl`, `libstdc++`, `libz`,
 `libgcc`) are already in `runtime-base`. `mysql` is a symlink to `mariadb`,
 and the deprecation notice it prints goes to **stderr only**, so `kea-admin`'s
 parsing of its output isn't affected.
+
+**Since D30**, the MariaDB client is installed as Alpine's `mariadb-client`
+package and trimmed back to `mariadb` and `mysql`, rather than copied in.
+That costs about 3 MB more than the copy, still far below the full package.
 
 The flip side is that the backup tools aren't there, so a backup has to be
 taken with the database's own image. [Upgrading](upgrading.md) explains how.
@@ -1640,3 +1645,56 @@ after pushing it. That's unavoidable, because cosign signs something already
 in the registry. [image-security.md](image-security.md) explains it. The
 final retagging pass can still stop part-way on a registry error (see D27),
 but every tag it leaves behind points at a signed image.
+
+## D30 — Install the MariaDB client as a package
+
+**Decision.** `kea-tools` installs Alpine's `mariadb-client` package, then
+deletes everything in it except `mariadb` and the `mysql` symlink. Before,
+`mariadb` was copied in from another stage as a bare binary (D13).
+
+**Why.** After D28, the daily scan still listed 8 findings at High or above,
+all in `kea-tools` and all against a package called `mysql`, version 11.8.10.
+There is no MySQL in the image. With no package record for the copied
+binary, the scanner identified `/usr/bin/mariadb` by inspecting the file, and
+recorded it twice: correctly as MariaDB 11.8.10, and also as Oracle MySQL
+11.8.10. The second entry drew Oracle MySQL CVEs. The same two entries were in
+the SBOM we publish, so anyone scanning our images got the same results.
+
+None of the four CVEs (2026-101679, -101785, -101796, -101797) affect what we
+ship. We checked each one on 2026-12-17:
+
+| CVE | MariaDB's own CVE pages |
+|---|---|
+| CVE-2026-101679, CVE-2026-101796 | fixed in 11.8.10, the version we ship |
+| CVE-2026-101797 | fixed in 11.8.9 |
+| CVE-2026-101785 | listed as a MySQL vulnerability that never existed in MariaDB |
+
+NVD's records list only Oracle MySQL 8.4.x, 9.7.x and 26.7.x as affected, so
+11.8.10 shouldn't have matched even as MySQL. grype's data has no lower bound
+for these and matches anything below the fixed version.
+
+**Why not an ignore rule in our scan.** That would hide the matches from us
+but not from anyone else scanning the image or its SBOM. And it would also
+hide a real MariaDB vulnerability that arrived the same way.
+
+**Measured, on test images built like `kea-tools`:**
+
+| MariaDB client | Size | grype, High and above | SBOM entry |
+|---|---|---|---|
+| Copied binary (before) | 35 MB | 4 (and 42 Medium), all false | `mariadb` and `mysql`, both guessed from the file |
+| Full package | 78 MB | 0 | `mariadb-client 11.8.10-r0` (apk) |
+| **Package, trimmed** | **38 MB** | **0** | `mariadb-client 11.8.10-r0` (apk) |
+
+**It still catches real problems.** The same trimmed setup built on Alpine
+3.18, whose MariaDB is 10.11.11, reports 8 Critical and 24 High findings
+against `mariadb-client`. So the scanner sees the package; it just stopped
+guessing.
+
+**What the trim costs.** The package record still lists the deleted
+programs, so `apk audit --system` reports them as missing (`X`). And `mariadb-dump` is still
+not in the image ([upgrading.md](upgrading.md) says so and shows another way).
+The full package would add it, for 40 MB more.
+
+**A trap worth knowing.** `apk info -L` without `--no-cache` downloads
+Alpine's package index (about 3 MB) into the image, and that's where the
+trimmed variant's first measurement got its extra size from.
