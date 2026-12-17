@@ -167,9 +167,10 @@ for client in mysql psql; do
   out="$(docker run --rm --entrypoint "$client" "$TOOLS_IMAGE" --version 2>/dev/null)" \
     || fail "kea-tools: '$client --version' failed as the image's user"
   printf '%s\n' "$out" | sed 's/^/        /'
+  if [ "$client" = mysql ] && ! grep -q 'MariaDB' <<<"$out"; then
+    fail "kea-tools: mysql is not the MariaDB client"
+  fi
 done
-docker run --rm --entrypoint mysql "$TOOLS_IMAGE" --version 2>/dev/null | grep -q 'MariaDB' \
-  || fail "kea-tools: mysql is not the MariaDB client"
 docker run --rm --entrypoint apk "$TOOLS_IMAGE" info -e mariadb-client >/dev/null \
   || fail "kea-tools: mariadb-client package record missing - scanners will guess again (D30)"
 pass "kea-tools: mysql (MariaDB, from mariadb-client) and psql run as the image's user"
