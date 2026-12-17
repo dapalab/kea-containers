@@ -195,6 +195,20 @@ The rule it leaves behind: nothing in that step should look like a check
 without being one. (The hash did find an honest use later, as the source
 checksum in the SBOM. See D23.)
 
+**A cleanup that could fail a good signature (2026-12-17).** Importing the
+keyblock starts a `gpg-agent`, which kept running after the check. On exit,
+the script deleted its temporary keyring with `rm -rf` while the agent, seeing
+its directory go, removed its own sockets. When both reached the same file,
+busybox `rm` reported "can't remove … S.gpg-agent.extra", and that became the
+script's exit code. It failed one publish build, right after
+"signature OK: GOODSIG". Locally, under load, the old script failed 2 times
+in 800 runs; the fixed one 0 in 800.
+
+The fix stops the agent first and lets the cleanup fail harmlessly. We
+checked that this can't hide a real rejection: in Alpine's `ash`, an explicit
+`exit 1` keeps its status when the exit trap succeeds. The negative-control
+suite still passes, and a tampered tarball still exits 1.
+
 ---
 
 ## D3 — One image per server
