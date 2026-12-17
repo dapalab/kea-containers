@@ -42,8 +42,22 @@ GNUPGHOME="$work/gnupg"
 export GNUPGHOME
 mkdir -p "$GNUPGHOME"
 chmod 700 "$GNUPGHOME"
-# shellcheck disable=SC2064  # $work must expand now, not at trap time
-trap "rm -rf '$work'" EXIT INT TERM
+# Importing the keyblock starts a gpg-agent for this keyring, and it outlives
+# gpg. Stop it before deleting its directory. Otherwise the two race: the
+# agent notices the directory going and removes its own sockets while `rm -rf`
+# is removing them too, rm reports "can't remove ... S.gpg-agent.extra", and
+# that becomes the script's exit code, after a good signature. See D2.
+#
+# The cleanup can't fail the script. A failed check still exits 1: an explicit
+# `exit` keeps its status when the trap that follows succeeds (checked with
+# Alpine's ash, which runs this in the build).
+cleanup() {
+    gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+    rm -rf "$work" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # The keyring is built from the stored keyblock only. A tarball signed by any
 # other key fails with NO_PUBKEY; gpg won't go and fetch the key.
