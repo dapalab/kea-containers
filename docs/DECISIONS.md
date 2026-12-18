@@ -1785,7 +1785,12 @@ job has a timeout. A PR that changes only workflow files other than
   several times a day. Renovate's own github-actions manager also
   recognises the action's `renovate-image` input, so it's switched off for
   that one image; otherwise the automerged "github actions" group would offer
-  the same change too (seen on the dashboard the same day).
+  the same change too (seen on the dashboard the same day). The same review found
+  every regex-managed dependency listed twice: `renovate.yml` passed
+  `renovate.json5` as the action's `configurationFile`, making it the global
+  config as well as the repo config, and Renovate appended the custom managers
+  to themselves. It's no longer passed. A local dry run showed the same
+  dependencies and updates, each listed once.
 - **Lint tools.** hadolint, actionlint and shellcheck ran as `latest` or
   `stable`, so a new release could start failing (or passing) lint with no
   change here. The scan's grype image was already pinned for the same reason.
