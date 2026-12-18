@@ -198,6 +198,17 @@
       minimumReleaseAge: '3 days',
     },
     {
+      // The Renovate image is updated by the workflow-images custom manager
+      // above, weekly. Renovate's github-actions manager also recognises the
+      // action's `renovate-image` input, so without this the same line was
+      // tracked twice: once on that weekly schedule, and once in the
+      // automerged "github actions" group above, so two PRs would compete
+      // for one change (found 2026-12-18, D32).
+      matchManagers: ['github-actions'],
+      matchPackageNames: ['ghcr.io/renovatebot/renovate'],
+      enabled: false,
+    },
+    {
       // Runner images aren't actions. Renovate's github-actions manager also
       // tracks `runs-on:`, and a dry run showed it grouping a newer ubuntu
       // runner in with the action updates, where it would have been merged
