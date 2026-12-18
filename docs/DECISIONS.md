@@ -49,6 +49,7 @@ Upstream facts were checked on **2026-09-19** unless an entry says otherwise.
 | [D29](#d29--sign-before-moving-the-tags) | Sign before moving the tags |
 | [D30](#d30--install-the-mariadb-client-as-a-package) | Install the MariaDB client as a package |
 | [D31](#d31--rebuild-as-soon-as-alpine-has-a-fix) | Rebuild as soon as Alpine has a fix |
+| [D32](#d32--pin-what-ci-runs-and-keep-tokens-where-theyre-used) | Pin what CI runs, and keep tokens where they're used |
 
 ### A lesson that runs through all of this
 
@@ -1764,3 +1765,35 @@ published image as root, keeps its read-only token, and doesn't leave it in
 `.git/config` either. If apk can't run in an image, that image
 just isn't considered for a rebuild. That's a warning, not a broken scan,
 because the vulnerability results don't depend on it.
+
+## D32 — Pin what CI runs, and keep tokens where they're used
+
+**Decision.** Every container image a workflow runs is pinned by tag and
+digest, and Renovate updates the pins (one custom manager in
+`renovate.json5`). No checkout leaves the job's token in `.git/config`. Every
+job has a timeout. A PR that changes only workflow files other than
+`build.yml` is still linted, by `build-skip.yml`.
+
+**Why, item by item** (from a review on 2026-12-18):
+
+- **Renovate's image.** `renovatebot/github-action` is pinned by commit, but by
+  default it runs `ghcr.io/renovatebot/renovate:<major>`, a moving tag. Each
+  run pulled whatever was newest (45.43.1 that day) and gave it the App token,
+  which can write to the workflows (D16). It's now pinned in `renovate-image`,
+  and its updates come weekly, at least 3 days old, because Renovate releases
+  several times a day.
+- **Lint tools.** hadolint, actionlint and shellcheck ran as `latest` or
+  `stable`, so a new release could start failing (or passing) lint with no
+  change here. The scan's grype image was already pinned for the same reason.
+  Updates are grouped and automerged, since lint passing on the PR is the
+  test.
+- **Saved credentials.** `actions/checkout` saves the job's token for later
+  git commands by default. No job here runs one, and several run containers
+  against the checkout. The `build` job's token can push packages.
+- **Timeouts.** Without one, a job that hangs holds its runner and its
+  concurrency group for six hours. A stuck `fuse` would hold up every later
+  build on main.
+- **Workflow-only PRs.** `build.yml` ignores changes to the other workflow
+  files (see `build-skip.yml`), and its lint job was the only place actionlint
+  ran. So a change to `scan.yml` or `renovate.yml`, including Renovate's
+  automerged action updates, merged unlinted.

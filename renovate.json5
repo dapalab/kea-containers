@@ -90,14 +90,21 @@
       datasourceTemplate: 'docker',
     },
     {
-      // The grype image used by the scan workflow, pinned by tag and digest.
-      // If the scanner quietly changed version, "no findings" could mean
-      // something different from one week to the next.
+      // Container images the workflows run, pinned by tag and digest:
+      //   GRYPE         scan.yml. If the scanner quietly changed version,
+      //                 "no findings" could mean something different from
+      //                 one week to the next.
+      //   HADOLINT, ACTIONLINT, SHELLCHECK
+      //                 build.yml and build-skip.yml. So a new release can't
+      //                 change what passes lint without a PR.
+      //   renovate-image
+      //                 renovate.yml. Renovate itself, which gets the App
+      //                 token that can write to the workflows.
       customType: 'regex',
-      description: 'grype image in the scan workflow',
-      managerFilePatterns: ['/^\\.github/workflows/scan\\.yml$/'],
+      description: 'container images pinned in the workflows',
+      managerFilePatterns: ['/^\\.github/workflows/[^/]+\\.yml$/'],
       matchStrings: [
-        'GRYPE:\\s*(?<depName>[a-z0-9/]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})',
+        '(?:GRYPE|HADOLINT|ACTIONLINT|SHELLCHECK|renovate-image):\\s*(?<depName>[a-z0-9./-]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})',
       ],
       datasourceTemplate: 'docker',
     },
@@ -139,6 +146,30 @@
     // Alpine release can change compiler and library versions under the
     // build.
     // ---------------------------------------------------------------------
+    // ---------------------------------------------------------------------
+    // Tools the workflows run as containers (see the custom manager above).
+    // Lint tools: if a new version passes lint on the PR, it's fine to merge.
+    // Renovate releases several times a day, so collect it into one weekly
+    // update, a few days old.
+    // ---------------------------------------------------------------------
+    {
+      matchDatasources: ['docker'],
+      matchPackageNames: ['hadolint/hadolint', 'rhysd/actionlint', 'koalaman/shellcheck'],
+      groupName: 'lint tools',
+      automerge: true,
+      addLabels: ['ci-tools'],
+      minimumReleaseAge: '3 days',
+    },
+    {
+      matchDatasources: ['docker'],
+      matchPackageNames: ['ghcr.io/renovatebot/renovate'],
+      schedule: ['on monday'],
+      automerge: true,
+      addLabels: ['ci-tools'],
+      minimumReleaseAge: '3 days',
+      commitMessageTopic: 'Renovate image',
+    },
+
     {
       matchDatasources: ['docker'],
       matchPackageNames: ['alpine'],

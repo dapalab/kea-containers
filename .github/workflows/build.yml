@@ -73,6 +73,12 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
+  # Lint tools, pinned by tag and digest (Renovate keeps them up to date), so
+  # a new release can't change what passes lint without a PR saying so. They
+  # also run against the checkout.
+  HADOLINT: hadolint/hadolint:v2.17.0-alpine@sha256:4bddb3dfc0f5183dfd32ddd0d63b4371a472b1845dd967aef63bc2cd7a89a480
+  ACTIONLINT: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+  SHELLCHECK: koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
 
 concurrency:
   group: build-${{ github.ref }}
@@ -82,8 +88,11 @@ jobs:
   # ---------------------------------------------------------------------------
   lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # gc-packages.py is run by hand, so nothing else in CI would notice if
       # it stopped compiling. This is a cheap check.
@@ -99,16 +108,16 @@ jobs:
       # instead, and that's what keeps builds reproducible.
       - name: hadolint
         run: |
-          docker run --rm -i hadolint/hadolint:latest-alpine \
+          docker run --rm -i "$HADOLINT" \
             hadolint --ignore DL3018 - < build/Dockerfile
 
       - name: actionlint
         run: |
-          docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest -color
+          docker run --rm -v "$PWD:/repo" -w /repo "$ACTIONLINT" -color
 
       - name: shellcheck
         run: |
-          docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable \
+          docker run --rm -v "$PWD:/mnt" -w /mnt "$SHELLCHECK" \
             test/smoke.sh test/verify-signature-test.sh \
             build/verify-tarball.sh build/make-sbom.sh test/make-sbom-test.sh \
             test/scan-report-test.sh
@@ -149,11 +158,14 @@ jobs:
   # ---------------------------------------------------------------------------
   matrix:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
       created: ${{ steps.stamp.outputs.created }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: gen
         run: echo "matrix=$(./scripts/matrix.py matrix)" >> "$GITHUB_OUTPUT"
 
@@ -191,6 +203,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -357,6 +371,7 @@ jobs:
     needs: [lint, matrix, build]
     if: always()
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Assert every prerequisite job succeeded
         env:
@@ -378,6 +393,8 @@ jobs:
     needs: [matrix, build]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
+    # Usually 5-6 minutes. The cosign retries can add 3 more (D29).
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -386,6 +403,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

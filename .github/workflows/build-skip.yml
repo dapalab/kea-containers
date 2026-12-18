@@ -36,11 +36,30 @@ on:
 permissions:
   contents: read
 
+env:
+  # Same pin as build.yml; Renovate updates both.
+  ACTIONLINT: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
 jobs:
   required:
     name: required
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
+      # Workflow files other than build.yml land here, so without these a PR
+      # changing only scan.yml or renovate.yml, Renovate's automerged action
+      # updates included, would merge without any workflow being linted.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: actionlint
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo "$ACTIONLINT" -color
+
+      - name: Check workflow path filters are in sync
+        run: ./scripts/check-workflow-paths.py
+
       - name: No image-affecting files changed
         run: |
           echo "Only documentation or non-build workflow files changed."
