@@ -17,7 +17,13 @@
 # 'required' check for exactly the cases build.yml skips. Keep the two filters
 # in sync: if you add a path to one, add it to the other.
 # (scripts/check-workflow-paths.py checks this in CI.)
-name: build
+#
+# Only the job's name has to match build.yml: branch protection requires the
+# check 'required', and doesn't look at the workflow name. The workflow name
+# must NOT be 'build'. scan.yml runs after any workflow named 'build'
+# finishes (workflow_run matches by name), and the shared name also made
+# these 6-second runs look like failed builds in the Actions list.
+name: build-skip
 
 on:
   pull_request:
@@ -36,11 +42,30 @@ on:
 permissions:
   contents: read
 
+env:
+  # Same pin as build.yml; Renovate updates both.
+  ACTIONLINT: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
 jobs:
   required:
     name: required
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
+      # Workflow files other than build.yml land here, so without these a PR
+      # changing only scan.yml or renovate.yml, Renovate's automerged action
+      # updates included, would merge without any workflow being linted.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: actionlint
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo "$ACTIONLINT" -color
+
+      - name: Check workflow path filters are in sync
+        run: ./scripts/check-workflow-paths.py
+
       - name: No image-affecting files changed
         run: |
           echo "Only documentation or non-build workflow files changed."
