@@ -77,15 +77,17 @@ jobs:
           client-id: ${{ secrets.RENOVATE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Renovate
         uses: renovatebot/github-action@cd01a7e29b5091242878d716318b19d554f7ee30 # v48.0.3
         with:
           token: ${{ steps.app-token.outputs.token }}
-          configurationFile: renovate.json5
+          # No configurationFile. Renovate reads renovate.json5 from the
+          # repository as the repo config anyway; passing it here as well made
+          # it the global config too, and Renovate appended its customManagers
+          # to themselves, so every regex-managed dependency was tracked twice
+          # (2026-12-18). The global settings are the env vars below. Without
+          # it there's nothing to mount either, so this job checks nothing
+          # out: Renovate clones the repository itself.
           # Pinned by tag and digest (Renovate updates it, see renovate.json5).
           # The action's default is the floating major tag, so each run
           # pulled whatever was newest and handed it the App token, which
