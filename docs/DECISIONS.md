@@ -1757,7 +1757,10 @@ package's new version doesn't fix the CVE after all), the issue stays open for
 a person, as it did before.
 
 **Starting it.** `GITHUB_TOKEN` can start a workflow with `workflow_dispatch`,
-which is the one kind of run it's allowed to start, so the scan job gets
-`actions: write` and nothing else new. If apk can't run in an image, that image
+which is the one kind of run it's allowed to start. That needs `actions:
+write`, so it happens in a separate `rebuild` job that holds it, checks nothing
+out and runs no containers. The scan job, which runs grype and starts each
+published image as root, keeps its read-only token, and doesn't leave it in
+`.git/config` either. If apk can't run in an image, that image
 just isn't considered for a rebuild. That's a warning, not a broken scan,
 because the vulnerability results don't depend on it.
