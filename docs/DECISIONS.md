@@ -50,6 +50,7 @@ Upstream facts were checked on **2026-09-19** unless an entry says otherwise.
 | [D30](#d30--install-the-mariadb-client-as-a-package) | Install the MariaDB client as a package |
 | [D31](#d31--rebuild-as-soon-as-alpine-has-a-fix) | Rebuild as soon as Alpine has a fix |
 | [D32](#d32--pin-what-ci-runs-and-keep-tokens-where-theyre-used) | Pin what CI runs, and keep tokens where they're used |
+| [D33](#d33--retry-the-network-not-the-checks) | Retry the network, not the checks |
 
 ### A lesson that runs through all of this
 
@@ -1797,3 +1798,85 @@ job has a timeout. A PR that changes only workflow files other than
   files (see `build-skip.yml`), and its lint job was the only place actionlint
   ran. So a change to `scan.yml` or `renovate.yml`, including Renovate's
   automerged action updates, merged unlinted.
+
+## D33 — Retry the network, not the checks
+
+**Decision.** Every network operation in the build, publish and scan
+pipeline is retried: 3 attempts, waiting 15 seconds and then 30. Signing
+keeps D29's 4 attempts 45 seconds apart. Every retry leaves a `::warning::`
+annotation, so a retry is visible even when the run passes. Tests, and
+checks that could fail at random, are never retried. The `fuse` job's steps
+moved into `scripts/fuse.sh`, and "Re-run failed jobs" is now safe at any
+point.
+
+**Why.** Between 2026-09-20 and 2026-12-18, 5 builds on main failed on their
+first attempt and 2 more needed a third. None of them found a problem with
+an image:
+
+| When | Failure | Kind |
+|---|---|---|
+| Oct 22, Dec 18 | smoke gate 1, `\| head -1` broken pipe | race in a test (#50) |
+| Nov 3, Dec 14 | signing, Sigstore errors | network (D29) |
+| Nov 23 | build, network | network |
+| Dec 17 | signature check, gpg-agent | race in a test (#43) |
+| Nov 3, Nov 23 (reruns) | `fuse`: stamped tag already exists | a rerun of `fuse` couldn't succeed |
+
+ISC's download server was also unreachable for several minutes on
+2026-12-17.
+
+**The rule: retry only where a retry can't turn a real failure into a pass.**
+- **Downloads, pushes, pulls and API reads:** retried. A failure there means
+  the network had a moment.
+- **Checks whose answer can't change between attempts:** retried. That covers
+  inspecting a manifest, verifying a signature or reading an SBOM. Retrying
+  only costs time, because the same bytes give the same answer.
+- **Tests:** never retried. The smoke test has real timing behaviour, and a
+  retry would hide a race rather than fix it. The `head -1` race was re-run
+  instead of fixed in October, and it came back in December.
+- **Creating issues and comments:** not retried, because if the first
+  attempt actually went through, a retry posts a duplicate.
+
+**Where:**
+- **Dockerfile.** `curl` uses its own `--retry 3 --retry-delay 15
+  --retry-all-errors --connect-timeout 20`. Every `apk` call that downloads
+  runs as `retry apk ...`, with `build/retry.sh` bind-mounted for that RUN
+  (`RUN --mount=type=bind,source=retry.sh,...`), so the script is never in an
+  image.
+- **Test build.** Not retried as a whole: a real compile error would then
+  cost three 15-minute compiles before it was reported. Its downloads retry
+  inside the Dockerfile, the base image is fetched first with retries, and
+  the cache export has `ignore-error=true`. The cache only speeds things up,
+  so a failure to save it shouldn't fail the build.
+- **Push build.** Retried as a whole: every layer is in the builder by then,
+  so a retry redoes only the push. The check that the pushed image is the
+  tested one isn't retried.
+- **`fuse`, scan and lint:** registry calls, cosign, grype, apk, the lint
+  tools' image pulls, and the `gh` reads go through `build/retry.sh`. The
+  scan's `rebuild` job checks nothing out (D31), so it has the same policy as
+  a small inline function. `check-upstream.py` retries 5xx answers and
+  network errors itself, but not a 404.
+
+**Rerun-safe `fuse`.** "Re-run failed jobs" keeps the matrix job's
+timestamp, so a rerun of `fuse` found the stamped tags its first attempt had
+pushed, and refused to overwrite them, as D10 promises. Now, if a stamped
+tag already holds exactly the images this run built (the same set of
+manifests as the per-arch digests), `create` reuses it instead of creating it
+again. The index digest, and with it any signature already made, stays the
+same. A stamped tag holding anything else is still a clash and stops the
+publish. Separately, "the registry couldn't be reached" was treated as "the
+tag doesn't exist". Now it's retried, and if it doesn't clear, the step
+fails rather than guessing.
+
+**Tested against a local registry** (`registry:2`, real per-arch images
+pushed by digest, a stand-in `cosign` whose `sign` fails once for every
+subject):
+
+| Scenario | Result |
+|---|---|
+| Fresh run | stamped tags created, multi-arch verified, all 6 subjects signed after one retry each, moving tags on the signed digests |
+| Rerun with the same timestamp | both stamped tags recognised and reused, index digests identical to the first run, rest of the job passes |
+| Same timestamp, different images | stops: "holds different images from this run's"; the existing tag is untouched |
+| Registry unreachable | retried twice, then "can't tell whether ... exists - nothing tagged" |
+
+`build/retry.sh` has its own tests (`test/retry-test.sh`), run under bash
+and busybox `sh`, because the Dockerfile runs it under busybox.
