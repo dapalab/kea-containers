@@ -58,6 +58,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -73,10 +74,31 @@ BRANCH_HREF = re.compile(r'href="(\d+\.\d+)/"')
 TARBALL_HREF = re.compile(r'href="kea-(\d+\.\d+\.\d+)\.tar\.xz"')
 
 
-def fetch(url: str) -> str:
+def fetch(url: str, attempts: int = 3, delay: float = 15) -> str:
+    """GET a page, retrying network errors and 5xx answers (D33).
+
+    3 attempts, waiting 15s then 30s, the same policy as build/retry.sh. A
+    4xx is returned as an error straight away: retrying won't change it, and
+    a page that has moved is exactly what this watcher should report.
+    """
     req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.read().decode("utf-8", "replace")
+    for n in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or n == attempts:
+                raise
+            err = f"HTTP {e.code}"
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if n == attempts:
+                raise
+            err = str(getattr(e, "reason", e))
+        print(f"::warning::fetching {url} failed ({err}), attempt {n}/{attempts}, "
+              f"retrying in {delay:.0f}s", file=sys.stderr)
+        time.sleep(delay)
+        delay *= 2
+    raise AssertionError("unreachable")
 
 
 def upstream_branches() -> set[str]:
