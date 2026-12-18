@@ -30,7 +30,13 @@ ARG BUILD_JOBS=3
 
 # apk upgrade first, so Kea is compiled against the same OpenSSL and other
 # libraries that runtime-base will ship. See the note there and D28.
-RUN apk upgrade --no-cache && apk add --no-cache \
+#
+# Every RUN that downloads something bind-mounts retry.sh as `retry`, so a
+# mirror having a bad minute costs a retry rather than the build. A bind
+# mount exists only while the RUN does, so the script is never in an image.
+# Only the download is retried, never a check (D33).
+RUN --mount=type=bind,source=retry.sh,target=/usr/local/bin/retry \
+    retry apk upgrade --no-cache && retry apk add --no-cache \
         build-base meson ninja-build pkgconf \
         boost-dev log4cplus-dev openssl-dev \
         mariadb-connector-c-dev libpq-dev \
@@ -57,11 +63,16 @@ COPY make-sbom.sh          /usr/local/bin/make-sbom.sh
 # A valid signature over these exact bytes is stronger anyway. This step used
 # to end with a bare `sha256sum kea.tar.xz`, which printed a hash but compared
 # it with nothing, so we removed it. See docs/DECISIONS.md D2.
+#
+# curl retries on its own: 3 more attempts, 15 seconds apart, for any error,
+# including the 503s ISC's server returned during its outage on 2026-12-17.
+# --connect-timeout makes a dead server fail in seconds rather than hang.
 RUN set -eux; \
     test -n "${KEA_VERSION}"; \
     base="https://downloads.isc.org/isc/kea/${KEA_VERSION}"; \
-    curl -fsSL -o kea.tar.xz     "${base}/kea-${KEA_VERSION}.tar.xz"; \
-    curl -fsSL -o kea.tar.xz.asc "${base}/kea-${KEA_VERSION}.tar.xz.asc"; \
+    dl="curl -fsSL --retry 3 --retry-delay 15 --retry-all-errors --connect-timeout 20"; \
+    $dl -o kea.tar.xz     "${base}/kea-${KEA_VERSION}.tar.xz"; \
+    $dl -o kea.tar.xz.asc "${base}/kea-${KEA_VERSION}.tar.xz.asc"; \
     verify-tarball.sh kea.tar.xz kea.tar.xz.asc isc-keyblock.asc; \
     make-sbom.sh "${KEA_VERSION}" kea.tar.xz \
         "${base}/kea-${KEA_VERSION}.tar.xz" \
@@ -133,11 +144,12 @@ SHELL ["/bin/ash", "-o", "pipefail", "-c"]
 # major version, and install the client that matches it. Then check that they
 # match: a psql that disagrees with the library the servers use would be
 # confusing for someone already debugging a database problem.
-RUN set -eux; \
-    apk add --no-cache libpq; \
+RUN --mount=type=bind,source=retry.sh,target=/usr/local/bin/retry \
+    set -eux; \
+    retry apk add --no-cache libpq; \
     libpq_major="$(apk list --installed libpq | sed -nE 's/^libpq-([0-9]+)\..*/\1/p' | head -1)"; \
     test -n "${libpq_major}"; \
-    apk add --no-cache "postgresql${libpq_major}-client"; \
+    retry apk add --no-cache "postgresql${libpq_major}-client"; \
     psql_major="$(psql --version | sed -nE 's/.* ([0-9]+)\..*/\1/p')"; \
     echo "psql major=${psql_major}  libpq major=${libpq_major}"; \
     test -n "${psql_major}"; \
@@ -184,9 +196,10 @@ LABEL org.opencontainers.image.source="${SOURCE_URL}" \
 # everything that comes with the Alpine base image (busybox, OpenSSL, zlib,
 # apk-tools) stays at whatever version that image was built with, however new
 # the fix in Alpine's repository. See D28.
-RUN set -eux; \
-    apk upgrade --no-cache; \
-    apk add --no-cache libstdc++ log4cplus libcrypto3 libssl3 tzdata \
+RUN --mount=type=bind,source=retry.sh,target=/usr/local/bin/retry \
+    set -eux; \
+    retry apk upgrade --no-cache; \
+    retry apk add --no-cache libstdc++ log4cplus libcrypto3 libssl3 tzdata \
         netcat-openbsd mariadb-connector-c libpq; \
     addgroup -S -g "${KEA_GID}" kea; \
     adduser -S -u "${KEA_UID}" -G kea -H -s /sbin/nologin kea; \
@@ -226,8 +239,9 @@ LABEL org.opencontainers.image.title="kea-dhcp4"
 COPY --from=builder /stage/usr/sbin/kea-dhcp4 /usr/sbin/kea-dhcp4
 COPY --from=builder /stage/usr/sbin/kea-lfc   /usr/sbin/kea-lfc
 COPY config/kea-dhcp4.conf /etc/kea/kea-dhcp4.conf
-RUN set -eux; \
-    apk add --no-cache --virtual .setcap libcap; \
+RUN --mount=type=bind,source=retry.sh,target=/usr/local/bin/retry \
+    set -eux; \
+    retry apk add --no-cache --virtual .setcap libcap; \
     setcap cap_net_raw,cap_net_bind_service=+ep /usr/sbin/kea-dhcp4; \
     apk del .setcap; \
     getcap /usr/sbin/kea-dhcp4 || true
@@ -249,8 +263,9 @@ LABEL org.opencontainers.image.title="kea-dhcp6"
 COPY --from=builder /stage/usr/sbin/kea-dhcp6 /usr/sbin/kea-dhcp6
 COPY --from=builder /stage/usr/sbin/kea-lfc   /usr/sbin/kea-lfc
 COPY config/kea-dhcp6.conf /etc/kea/kea-dhcp6.conf
-RUN set -eux; \
-    apk add --no-cache --virtual .setcap libcap; \
+RUN --mount=type=bind,source=retry.sh,target=/usr/local/bin/retry \
+    set -eux; \
+    retry apk add --no-cache --virtual .setcap libcap; \
     setcap cap_net_bind_service=+ep /usr/sbin/kea-dhcp6; \
     apk del .setcap
 # Ask the daemon for its own status over the unix control socket. This proves
@@ -356,17 +371,19 @@ COPY --from=builder /stage/usr/share/kea/scripts/ /usr/share/kea/scripts/
 # kea-admin never uses. --no-cache on `apk info` too, or it quietly downloads
 # 3 MB of package index into the image. See D30.
 SHELL ["/bin/ash", "-o", "pipefail", "-c"]
-RUN set -eux; \
-    apk add --no-cache libncursesw readline mariadb-client; \
-    apk info --no-cache -qL mariadb-client | grep . | sed 's#^#/#' \
+RUN --mount=type=bind,source=retry.sh,target=/usr/local/bin/retry \
+    set -eux; \
+    retry apk add --no-cache libncursesw readline mariadb-client; \
+    retry apk info --no-cache -qL mariadb-client | grep . | sed 's#^#/#' \
       | grep -v -x -e /usr/bin/mariadb -e /usr/bin/mysql | xargs rm -f; \
     test -x /usr/bin/mariadb; \
     test "$(readlink /usr/bin/mysql)" = mariadb; \
     test ! -e /usr/bin/mariadb-dump; \
     mysql --version
 COPY --from=db-clients /usr/bin/psql    /usr/bin/psql
-RUN set -eux; \
-    apk add --no-cache --virtual .setcap libcap; \
+RUN --mount=type=bind,source=retry.sh,target=/usr/local/bin/retry \
+    set -eux; \
+    retry apk add --no-cache --virtual .setcap libcap; \
     setcap cap_net_raw,cap_net_bind_service=+ep /usr/sbin/perfdhcp; \
     apk del .setcap
 USER 10000:10000
