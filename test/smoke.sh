@@ -70,7 +70,12 @@ cleanup
 ###############################################################################
 info "Gate 1: kea-dhcp4 -V"
 ###############################################################################
-VERSION="$(docker run --rm "$DHCP4_IMAGE" /usr/sbin/kea-dhcp4 -V | head -1)"
+# Capture everything, then take the first line. Piping into `head -1` raced:
+# with pipefail, head can exit while docker is still writing the rest, and
+# docker's "broken pipe" failed the gate at random (2026-12-18, 3.0 arm64).
+# Same as the mysql check below (d1be2af).
+VERSION_OUT="$(docker run --rm "$DHCP4_IMAGE" /usr/sbin/kea-dhcp4 -V)"
+VERSION="${VERSION_OUT%%$'\n'*}"
 [ -n "$VERSION" ] || fail "kea-dhcp4 -V produced no output"
 pass "version: $VERSION"
 if [ -n "$EXPECT_VERSION" ]; then
@@ -294,7 +299,7 @@ pass "$UNIQUE distinct addresses allocated from the pool ($DISTINCT lease rows)"
 
 # Every address should be inside the configured pool, 172.31.77.100-200.
 OUTSIDE="$(printf '%s\n' "$CSV" | tail -n +2 | cut -d, -f1 | grep -E '^172\.31\.77\.' \
-           | awk -F. '$4 < 100 || $4 > 200' | head -3)"
+           | awk -F. '($4 < 100 || $4 > 200) && n++ < 3')"
 if [ -n "$OUTSIDE" ]; then
   printf '      %s\n' "$OUTSIDE"
   fail "addresses allocated outside the configured pool"
