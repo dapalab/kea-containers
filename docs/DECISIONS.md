@@ -1782,7 +1782,10 @@ job has a timeout. A PR that changes only workflow files other than
   run pulled whatever was newest (45.43.1 that day) and gave it the App token,
   which can write to the workflows (D16). It's now pinned in `renovate-image`,
   and its updates come weekly, at least 3 days old, because Renovate releases
-  several times a day.
+  several times a day. Renovate's own github-actions manager also
+  recognises the action's `renovate-image` input, so it's switched off for
+  that one image; otherwise the automerged "github actions" group would offer
+  the same change too (seen on the dashboard the same day).
 - **Lint tools.** hadolint, actionlint and shellcheck ran as `latest` or
   `stable`, so a new release could start failing (or passing) lint with no
   change here. The scan's grype image was already pinned for the same reason.
