@@ -30,9 +30,10 @@ it up with the next Kea release.
 
 You don't need to report these. The published images are scanned every day,
 and after every build, and anything rated High or above opens an issue here
-automatically. The images are rebuilt weekly to pick up Alpine's fixes. If an
-image still carries a known vulnerability more than a week after Alpine has
-fixed it, that's worth reporting here.
+automatically. When Alpine publishes a fix, the next daily scan rebuilds the
+images to pick it up, and they're rebuilt weekly regardless. If an image still
+carries a known vulnerability more than two days after Alpine has fixed it,
+that's worth reporting here.
 
 ## Which images are supported
 

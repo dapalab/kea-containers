@@ -48,6 +48,7 @@ Upstream facts were checked on **2026-09-19** unless an entry says otherwise.
 | [D28](#d28--upgrade-alpines-own-packages-on-every-build) | Upgrade Alpine's own packages on every build |
 | [D29](#d29--sign-before-moving-the-tags) | Sign before moving the tags |
 | [D30](#d30--install-the-mariadb-client-as-a-package) | Install the MariaDB client as a package |
+| [D31](#d31--rebuild-as-soon-as-alpine-has-a-fix) | Rebuild as soon as Alpine has a fix |
 
 ### A lesson that runs through all of this
 
@@ -1718,3 +1719,48 @@ The full package would add it, for 40 MB more.
 **A trap worth knowing.** `apk info -L` without `--no-cache` downloads
 Alpine's package index (about 3 MB) into the image, and that's where the
 trimmed variant's first measurement got its extra size from.
+
+## D31 — Rebuild as soon as Alpine has a fix
+
+**Decision.** The daily scan runs `apk upgrade --simulate` inside each
+published image. If a finding at High or above is in a package that apk would
+upgrade in that same image, the scan starts `build.yml` on main and says so on
+the tracking issue. Only the scheduled and manual scans do this, never the scan
+that runs after a build, and not while a build on main is already queued or
+running. The weekly rebuild stays as a backstop.
+
+**Why.** With D28, any build picks up Alpine's fixes, but builds only happened
+weekly or when something changed. On 2026-12-17 the last build ran at 03:02
+UTC, and Alpine published busybox 1.37.0-r35 (two High CVEs) at 16:15. The
+next day's scan found the images still shipping r34 (issue #47), but nothing
+would have rebuilt them until the Monday rebuild on 2026-12-21. A build
+started by hand on 2026-12-18 fixed it, and the scan after it closed the issue.
+
+**Why ask apk rather than trust "fixed in".** grype's fixed version comes from
+Alpine's security database, which can list a fix before the package reaches
+the mirrors. A rebuild then would install the same packages, and the scan
+would ask for it again. `apk upgrade --simulate` in the published image
+answers exactly the question that matters: would a rebuild today install
+something newer? Right after a rebuild the answer is no, so a fix that has
+shipped can't cause a second rebuild. Measured on the stale `alpine:3.24` base
+image: grype's 47 findings and apk's 8 upgrades matched as expected (busybox,
+OpenSSL, zlib), and a freshly built `kea-dhcp4:3.2` showed nothing to upgrade.
+
+**Why only matching packages.** An upgrade without a finding (apk-tools, say)
+isn't worth a rebuild on its own; the weekly rebuild will get it. A finding
+without an upgrade is a fix Alpine hasn't shipped yet, so a rebuild wouldn't
+help.
+
+**Why never after a build.** That limits it to at most one automatic rebuild a
+day, whatever goes wrong. If a rebuild fails to fix something (say the
+package's new version doesn't fix the CVE after all), the issue stays open for
+a person, as it did before.
+
+**Starting it.** `GITHUB_TOKEN` can start a workflow with `workflow_dispatch`,
+which is the one kind of run it's allowed to start. That needs `actions:
+write`, so it happens in a separate `rebuild` job that holds it, checks nothing
+out and runs no containers. The scan job, which runs grype and starts each
+published image as root, keeps its read-only token, and doesn't leave it in
+`.git/config` either. If apk can't run in an image, that image
+just isn't considered for a rebuild. That's a warning, not a broken scan,
+because the vulnerability results don't depend on it.
