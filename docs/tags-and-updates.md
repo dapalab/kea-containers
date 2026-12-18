@@ -14,9 +14,9 @@
 
 Every image is rebuilt each week, whenever one of its dependencies is
 updated, and within a day of Alpine publishing a fix for a vulnerability rated
-above in one of its packages. Kea itself stays the same, but the Alpine packages underneath it
-pick up their latest security fixes. That's how fixes reach you in between
-Kea releases.
+High or above in one of its packages. Kea itself stays the same, but the
+Alpine packages underneath it pick up their latest security fixes. That's how
+fixes reach you in between Kea releases.
 
 So `3.2.0` always contains Kea 3.2.0, but it may not be the exact image you
 pulled last month. If you need an image that will never change, use the
