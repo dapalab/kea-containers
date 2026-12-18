@@ -17,7 +17,13 @@
 # 'required' check for exactly the cases build.yml skips. Keep the two filters
 # in sync: if you add a path to one, add it to the other.
 # (scripts/check-workflow-paths.py checks this in CI.)
-name: build
+#
+# Only the job's name has to match build.yml: branch protection requires the
+# check 'required', and doesn't look at the workflow name. The workflow name
+# must NOT be 'build'. scan.yml runs after any workflow named 'build'
+# finishes (workflow_run matches by name), and the shared name also made
+# these 6-second runs look like failed builds in the Actions list.
+name: build-skip
 
 on:
   pull_request:
