@@ -12,8 +12,9 @@
 
 ## Why tags get rebuilt
 
-Every image is rebuilt each week, and again whenever one of its dependencies
-is updated. Kea itself stays the same, but the Alpine packages underneath it
+Every image is rebuilt each week, whenever one of its dependencies is
+updated, and within a day of Alpine publishing a fix for a vulnerability rated
+above in one of its packages. Kea itself stays the same, but the Alpine packages underneath it
 pick up their latest security fixes. That's how fixes reach you in between
 Kea releases.
 

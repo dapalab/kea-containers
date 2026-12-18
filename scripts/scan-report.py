@@ -26,6 +26,17 @@ Why grype and not trivy
     which is exactly the case for anything built from a tarball; trivy
     can't. The CPE in the SBOM (D23) is what makes this work.
 
+Deciding whether a rebuild would help (--upgradable, --rebuild-out)
+    A finding in an Alpine package goes away at the next build, because
+    runtime-base runs apk upgrade (D28), but only once Alpine's repository
+    actually has the fix. grype's "fixed in" comes from Alpine's security
+    database, which can be ahead of the mirrors, so it isn't enough on its
+    own. Instead the workflow asks each published image directly, with
+    `apk upgrade --simulate`, and passes that output in. A finding counts
+    towards a rebuild only if its package is one apk would upgrade in that
+    same image. Right after a rebuild nothing is upgradable, so this can't
+    ask for the same rebuild twice (D31).
+
 Exit codes
     0  scanned cleanly, nothing at or above the threshold
     1  the check itself is broken - missing, unparseable or non-grype input
@@ -34,10 +45,15 @@ Exit codes
 import argparse
 import json
 import pathlib
+import re
 import sys
 
 # grype capitalises these.
 ORDER = ["Unknown", "Negligible", "Low", "Medium", "High", "Critical"]
+
+# One line of `apk upgrade --simulate`, e.g.
+#   (1/5) Upgrading busybox (1.37.0-r34 -> 1.37.0-r35)
+UPGRADE = re.compile(r"^\(\d+/\d+\) Upgrading (\S+) \((\S+) -> (\S+)\)$")
 
 
 def load(path: pathlib.Path) -> dict:
@@ -73,8 +89,43 @@ def findings(doc: dict, threshold: str) -> list[dict]:
             "package": art.get("name", "?"),
             "version": art.get("version", "?"),
             "fix": ", ".join(fix.get("versions") or []) or (fix.get("state") or "none"),
+            "type": art.get("type", ""),
         })
     return out
+
+
+def upgradable(path: pathlib.Path) -> dict[str, tuple[str, str]]:
+    """Parse `apk upgrade --simulate` output: package -> (installed, available).
+
+    A missing or empty file is an error, not "nothing to upgrade": an apk run
+    that produced nothing didn't run properly. Up to date, apk still prints
+    its closing "OK:" line.
+    """
+    if not path.is_file():
+        raise RuntimeError(f"no such apk output: {path}")
+    text = path.read_text()
+    if not text.strip():
+        raise RuntimeError(f"apk output is empty: {path} (did apk run?)")
+    out = {}
+    for line in text.splitlines():
+        m = UPGRADE.match(line.strip())
+        if m:
+            out[m.group(1)] = (m.group(2), m.group(3))
+    return out
+
+
+def rebuild_reasons(per_target: dict[str, list[dict]],
+                    upgrades: dict[str, dict[str, tuple[str, str]]]) -> list[str]:
+    """Findings that a rebuild would fix right now, one line each."""
+    lines = []
+    for label in sorted(upgrades):
+        for r in sorted(per_target.get(label, []), key=lambda r: (r["package"], r["id"])):
+            if r["type"] != "apk" or r["package"] not in upgrades[label]:
+                continue
+            have, avail = upgrades[label][r["package"]]
+            lines.append(f"- `{label}`: {r['id']} in `{r['package']}` "
+                         f"{have} -> {avail}")
+    return lines
 
 
 def main() -> int:
@@ -86,15 +137,33 @@ def main() -> int:
     ap.add_argument("--partial", default="",
                     help="reason some target could not be scanned; forces the "
                          "broken exit code and banners the report")
+    ap.add_argument("--upgradable", action="append", default=[],
+                    metavar="LABEL=FILE",
+                    help="`apk upgrade --simulate` output for the image with "
+                         "this label; repeatable")
+    ap.add_argument("--rebuild-out",
+                    help="write the findings a rebuild would fix right now "
+                         "here, one per line; empty if none")
     a = ap.parse_args()
 
+    if a.rebuild_out:
+        # Written empty first, so every exit path leaves "no rebuild" behind
+        # unless a rebuild is actually justified.
+        pathlib.Path(a.rebuild_out).write_text("")
+
     per_target: dict[str, list[dict]] = {}
+    upgrades: dict[str, dict[str, tuple[str, str]]] = {}
     try:
         for spec in a.inputs:
             if "=" not in spec:
                 raise RuntimeError(f"expected LABEL=FILE, got {spec!r}")
             label, _, path = spec.partition("=")
             per_target[label] = findings(load(pathlib.Path(path)), a.threshold)
+        for spec in a.upgradable:
+            label, sep, path = spec.partition("=")
+            if not sep or label not in per_target:
+                raise RuntimeError(f"--upgradable {spec!r} names no scanned target")
+            upgrades[label] = upgradable(pathlib.Path(path))
     except RuntimeError as e:
         print(f"SCAN BROKEN: {e}", file=sys.stderr)
         pathlib.Path(a.out).write_text(
@@ -107,6 +176,10 @@ def main() -> int:
         return 1
 
     total = sum(len(v) for v in per_target.values())
+
+    reasons = rebuild_reasons(per_target, upgrades)
+    if a.rebuild_out and reasons:
+        pathlib.Path(a.rebuild_out).write_text("\n".join(reasons) + "\n")
 
     # An image that couldn't be scanned takes priority over findings from the
     # ones that could. Otherwise a partly broken scan would be filed under
@@ -154,10 +227,11 @@ def main() -> int:
 
     lines += [
         "---", "",
-        "**What to do.** If the fix is in an Alpine package, the weekly "
-        "rebuild will pick it up on its own; rerun the build workflow to get "
-        "it sooner. If it is in Kea itself, that needs a version bump in "
-        "`versions.json`, which is deliberately a human decision (D10).", "",
+        "**What to do.** If the fix is in an Alpine package, nothing: once "
+        "Alpine's repository has it, the next daily scan starts a rebuild on "
+        "its own (D31), and the weekly rebuild is there as a backstop. If it "
+        "is in Kea itself, that needs a version bump in `versions.json`, "
+        "which is deliberately a human decision (D10).", "",
         "_Opened automatically by the vulnerability scan. The published SBOM "
         "carries a CPE for Kea, which is what lets this match Kea's own CVEs "
         "and not just Alpine's (D23)._",

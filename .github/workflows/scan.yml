@@ -24,6 +24,12 @@
 # Like upstream-watch.yml, it opens an issue both when it finds something and
 # when the check itself breaks. Otherwise a broken scanner would go quiet, and
 # quiet looks like a clean bill of health.
+#
+# It also starts a rebuild when that would fix something (D31): when a finding
+# is in an Alpine package that `apk upgrade --simulate`, run inside the
+# published image, says the repository already has a newer version of. Only
+# the scheduled and manual scans do this, never the scan that follows a build,
+# so a rebuild can't trigger another rebuild.
 name: scan
 
 on:
@@ -60,6 +66,8 @@ jobs:
     permissions:
       contents: read
       issues: write
+      # To start build.yml when a rebuild would fix something (D31).
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -71,6 +79,9 @@ jobs:
           set -uo pipefail
           mkdir -p /tmp/scan
           args=()
+          # `apk upgrade --simulate` output per image, for deciding whether a
+          # rebuild would fix anything (D31).
+          upg=()
           # Collects the reason any image couldn't be scanned. It's passed to
           # --partial, which puts a banner on the report and reports the run
           # as broken even if other images had findings, so a gap in coverage
@@ -90,6 +101,20 @@ jobs:
                 broken="${broken}grype failed scanning $ref (image)"$'\n' 
               fi
               args+=("${ref} (image)=/tmp/scan/${img}-${branch}-image.json")
+
+              # Ask the image which packages Alpine's repository has newer
+              # versions of. As root, because the images run as 10000. If
+              # this fails, the image just isn't considered for a rebuild:
+              # the scan results themselves are unaffected, so it's a warning,
+              # not a broken scan.
+              apk_out="/tmp/scan/${img}-${branch}-apk.txt"
+              if docker run --rm --user 0 --entrypoint apk "$ref" \
+                   upgrade --simulate --no-cache > "$apk_out" 2>&1; then
+                upg+=(--upgradable "${ref} (image)=${apk_out}")
+              else
+                echo "::warning::could not ask apk in $ref what is upgradable; not considered for a rebuild"
+                cat "$apk_out"
+              fi
 
               # 2. the SPDX document the image ships - Kea itself
               doc="/tmp/scan/${img}-${branch}-kea.spdx.json"
@@ -119,11 +144,15 @@ jobs:
           done
 
           set +e
-          ./scripts/scan-report.py "${args[@]}" --threshold High \
-            --partial "$broken" --out scan-report.md
+          ./scripts/scan-report.py "${args[@]}" "${upg[@]}" --threshold High \
+            --partial "$broken" --out scan-report.md --rebuild-out rebuild.md
           code=$?
           set -e
           echo "code=$code" >> "$GITHUB_OUTPUT"
+          if [ -s rebuild.md ]; then
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+            echo "A rebuild would fix:"; cat rebuild.md
+          fi
           case "$code" in
             0) echo "No findings at High or above." ;;
             1) echo "::warning::the vulnerability scan itself is broken" ;;
@@ -162,6 +191,57 @@ jobs:
             gh issue comment "$existing" --body-file scan-report.md
           else
             gh issue create --title "$title" --label "$labels" --body-file scan-report.md
+          fi
+
+      # Start a rebuild when Alpine's repository already has fixes the
+      # published images lack (D31). Without this, a fix could sit in the
+      # repository for up to a week waiting for the Monday rebuild: busybox
+      # 1.37.0-r35 landed 13 hours after a build on 2026-12-17, and the
+      # images went on shipping r34 until someone started a build by hand.
+      #
+      # Never from the scan that follows a build (workflow_run). If a rebuild
+      # somehow didn't pick the fix up, that scan would otherwise start
+      # another, and so on. This way it's at most one a day, and the issue
+      # stays open for a person to look at, as before.
+      - name: Rebuild if Alpine has fixes the images lack
+        if: steps.scan.outputs.rebuild == 'true' && github.event_name != 'workflow_run'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CODE: ${{ steps.scan.outputs.code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # A build already on its way will pick the fixes up, and its own
+          # scan follows it.
+          pending="$(gh run list --workflow build.yml --branch main --limit 20 \
+                       --json status --jq '[.[] | select(.status != "completed")] | length')"
+          if [ "$pending" != "0" ]; then
+            echo "::notice::a build on main is already queued or running; not starting another"
+            exit 0
+          fi
+
+          gh workflow run build.yml --ref main
+          echo "::notice::started a rebuild of main"
+
+          # Say so on the tracking issue the step above opened or updated.
+          if [ "$CODE" = "1" ]; then
+            title="Vulnerability scan is broken"
+          else
+            title="Vulnerabilities found in published images"
+          fi
+          issue="$(gh issue list --state open --label scan \
+                     --search "$title in:title" --json number --jq '.[0].number // empty')"
+          {
+            echo "**Rebuild started.** Alpine's repository already has newer versions"
+            echo "of these packages, so a rebuild should fix:"
+            echo
+            cat rebuild.md
+            echo
+            echo "The scan after that build will close this issue if it comes back clean."
+            echo "([Scan run]($RUN_URL), D31)"
+          } > rebuild-comment.md
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body-file rebuild-comment.md
           fi
 
       # Close what this scan has shown to be resolved. Without this, a clean

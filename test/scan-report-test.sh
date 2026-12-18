@@ -36,6 +36,20 @@ print(json.dumps({
   ]}))' "$@"
 }
 
+apk_finding_json() {  # apk_finding_json <type> <package> [<package> ...]
+  python3 -c '
+import json, sys
+print(json.dumps({
+  "descriptor": {"name": "grype", "version": "0.119.0"},
+  "source": {"type": "image"},
+  "matches": [
+    {"vulnerability": {"id": f"CVE-1111-{i}", "severity": "High",
+                       "fix": {"versions": ["1.37.0-r35"], "state": "fixed"}},
+     "artifact": {"name": p, "version": "1.37.0-r34", "type": sys.argv[1]}}
+    for i, p in enumerate(sys.argv[2:])
+  ]}))' "$@"
+}
+
 run() {  # run <expected-exit> <label> -- <args...>
   local want="$1" label="$2"; shift 3
   local code=0
@@ -135,5 +149,82 @@ pass "a partial scan with nothing found still opens an issue"
 
 run 2 "no --partial is still a normal findings run" -- "img:tag=$WORK/hits.json"
 run 0 "empty --partial is treated as not partial" -- "img:tag=$WORK/clean.json" --partial ""
+
+###############################################################################
+info "A rebuild is asked for only when apk can upgrade a package with a finding"
+###############################################################################
+# What this guards against in one direction: a rebuild for a fix that Alpine's
+# security database knows about but the repository doesn't have yet, which
+# would rebuild to the same packages. In the other: missing a fix that is
+# sitting in the repository (busybox r35 on 2026-12-17, D31).
+apk_finding_json apk busybox ssl_client > "$WORK/bb.json"
+cat > "$WORK/apk-bb.txt" <<'APK'
+WARNING: This simulation might not reliable as a preupgrade is available.
+(1/3) Upgrading busybox (1.37.0-r34 -> 1.37.0-r35)
+(2/3) Upgrading ssl_client (1.37.0-r34 -> 1.37.0-r35)
+(3/3) Upgrading apk-tools (3.0.12-r0 -> 3.0.13-r0)
+OK: 12.6 MiB in 25 packages
+APK
+cat > "$WORK/apk-none.txt" <<'APK'
+OK: 12.6 MiB in 25 packages
+APK
+cat > "$WORK/apk-other.txt" <<'APK'
+(1/1) Upgrading zlib (1.3.2-r1 -> 1.4-r0)
+OK: 12.6 MiB in 25 packages
+APK
+
+run 2 "fix in the repository" -- "img=$WORK/bb.json" \
+  --upgradable "img=$WORK/apk-bb.txt" --rebuild-out "$WORK/rebuild.txt"
+grep -q "CVE-1111-0 in .busybox. 1.37.0-r34 -> 1.37.0-r35" "$WORK/rebuild.txt" \
+  || fail "busybox finding missing from the rebuild reasons"
+grep -q 'ssl_client' "$WORK/rebuild.txt" || fail "ssl_client missing from the rebuild reasons"
+if grep -q 'apk-tools' "$WORK/rebuild.txt"; then
+  fail "an upgrade with no finding was counted as a reason to rebuild"
+fi
+pass "rebuild reasons list exactly the findings apk can fix"
+
+run 2 "fix not in the repository yet" -- "img=$WORK/bb.json" \
+  --upgradable "img=$WORK/apk-none.txt" --rebuild-out "$WORK/rebuild.txt"
+[ ! -s "$WORK/rebuild.txt" ] || fail "asked for a rebuild with nothing to upgrade"
+pass "nothing upgradable -> no rebuild"
+
+run 2 "upgrades, but not of a package with a finding" -- "img=$WORK/bb.json" \
+  --upgradable "img=$WORK/apk-other.txt" --rebuild-out "$WORK/rebuild.txt"
+[ ! -s "$WORK/rebuild.txt" ] || fail "asked for a rebuild for an unrelated upgrade"
+pass "unrelated upgrade -> no rebuild"
+
+run 2 "finding in one image, upgrade in another" -- \
+  "a=$WORK/bb.json" "b=$WORK/empty.json" \
+  --upgradable "b=$WORK/apk-bb.txt" --rebuild-out "$WORK/rebuild.txt"
+[ ! -s "$WORK/rebuild.txt" ] || fail "matched an upgrade against another image's finding"
+pass "findings and upgrades are matched per image"
+
+apk_finding_json "" busybox > "$WORK/bb-notapk.json"
+run 2 "same name, but not an apk package" -- "img=$WORK/bb-notapk.json" \
+  --upgradable "img=$WORK/apk-bb.txt" --rebuild-out "$WORK/rebuild.txt"
+[ ! -s "$WORK/rebuild.txt" ] || fail "a non-apk finding was counted as fixable by apk"
+pass "only apk findings count"
+
+run 0 "below the threshold" -- "img=$WORK/bb.json" --threshold Critical \
+  --upgradable "img=$WORK/apk-bb.txt" --rebuild-out "$WORK/rebuild.txt"
+[ ! -s "$WORK/rebuild.txt" ] || fail "asked for a rebuild for a sub-threshold finding"
+pass "sub-threshold findings don't start a rebuild"
+
+run 1 "partial scan still reports what a rebuild would fix" -- "img=$WORK/bb.json" \
+  --partial "kea-tools:3.0 could not be scanned" \
+  --upgradable "img=$WORK/apk-bb.txt" --rebuild-out "$WORK/rebuild.txt"
+grep -q busybox "$WORK/rebuild.txt" || fail "partial scan dropped the rebuild reasons"
+pass "a gap elsewhere doesn't hide a fix for the images that were scanned"
+
+: > "$WORK/apk-empty.txt"
+echo stale > "$WORK/rebuild.txt"
+run 1 "empty apk output is broken, not 'nothing to upgrade'" -- "img=$WORK/bb.json" \
+  --upgradable "img=$WORK/apk-empty.txt" --rebuild-out "$WORK/rebuild.txt"
+[ ! -s "$WORK/rebuild.txt" ] || fail "a broken run left rebuild reasons behind"
+pass "a broken run leaves no rebuild reasons, even stale ones"
+run 1 "missing apk output" -- "img=$WORK/bb.json" \
+  --upgradable "img=$WORK/nope.txt" --rebuild-out "$WORK/rebuild.txt"
+run 1 "apk output for an image that wasn't scanned" -- "img=$WORK/bb.json" \
+  --upgradable "other=$WORK/apk-bb.txt" --rebuild-out "$WORK/rebuild.txt"
 
 printf '\n\033[32mAll scan-report tests passed.\033[0m\n'
