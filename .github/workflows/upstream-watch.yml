@@ -78,7 +78,7 @@ jobs:
           gh label create security --color B60205 \
             --description "Supply-chain or signing-key issue" 2>/dev/null || true
 
-          existing="$(gh issue list --state open --label upstream-watch \
+          existing="$(build/retry.sh gh issue list --state open --label upstream-watch \
                        --search "$title in:title" --json number --jq '.[0].number // empty')"
 
           printf '\n---\n\n[Watcher run](%s)\n' "$RUN_URL" >> upstream-report.md
@@ -88,4 +88,49 @@ jobs:
             gh issue comment "$existing" --body-file upstream-report.md
           else
             gh issue create --title "$title" --label "$labels" --body-file upstream-report.md
+          fi
+
+      # Close what this run has shown to be resolved, as the scan does (#45).
+      # Without this, an issue went on saying something needed attention
+      # after it had been dealt with, until someone closed it by hand.
+      #
+      #   0 all clear         -> close all three
+      #   2 branches changed  -> close "broken" and "keyblock": the check ran,
+      #                          and the keys are fine
+      #   3 keyblock          -> close "broken" only. A run that finds a
+      #                          branch change AND a key problem reports both
+      #                          under the keyblock issue with code 3, so a 3
+      #                          says nothing about the branches.
+      #   1 broken            -> close nothing; we can't tell what's true
+      #
+      # The "branches changed" issue closes once versions.json matches ISC
+      # again. The watcher runs on Thursdays; start it by hand after a fix to
+      # close the issue straight away.
+      - name: Close tracking issues this run resolved
+        if: steps.check.outputs.code != '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CODE: ${{ steps.check.outputs.code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # close_open <exact title> <comment>
+          close_open() {
+            local n
+            for n in $(build/retry.sh gh issue list --state open --label upstream-watch --limit 100 \
+                         --json number,title --jq ".[] | select(.title == \"$1\") | .number"); do
+              echo "Closing #$n ($1)"
+              gh issue close "$n" --reason completed --comment "$2"
+            done
+          }
+
+          close_open "Upstream watcher is broken" \
+            "Resolved: the watcher ran successfully again. ([Watcher run]($RUN_URL))"
+          if [ "$CODE" = "0" ] || [ "$CODE" = "2" ]; then
+            close_open "Vendored ISC keyblock needs attention" \
+              "Resolved: the latest check found no problems with the stored ISC keys. ([Watcher run]($RUN_URL))"
+          fi
+          if [ "$CODE" = "0" ]; then
+            close_open "ISC supported Kea branches have changed" \
+              "Resolved: ISC's supported branches match versions.json again. ([Watcher run]($RUN_URL))"
           fi
