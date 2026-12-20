@@ -59,7 +59,7 @@ Don't have cosign installed? Its official image works just as well, on arm64
 too, and doesn't need access to your Docker socket:
 
 ```bash
-docker run --rm ghcr.io/sigstore/cosign/cosign:latest verify \
+docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.7 verify \
   ghcr.io/dapalab/kea-dhcp4:3.2 \
   --certificate-identity-regexp \
     '^https://github\.com/dapalab/kea-containers/\.github/workflows/build\.yml@' \
@@ -112,7 +112,7 @@ repository if anything High or above turns up. You can run the same scan
 yourself:
 
 ```bash
-docker run --rm anchore/grype:v0.119.0 ghcr.io/dapalab/kea-dhcp4:3.2
+docker run --rm anchore/grype:v0.124.0 ghcr.io/dapalab/kea-dhcp4:3.2
 ```
 
 ## How the build is checked

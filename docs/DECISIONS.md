@@ -1295,6 +1295,15 @@ away stderr, so it failed for a reason nobody could see. It's now
 reported "not valid JSON": three green ticks, none testing what it claimed.
 The tests now check for the *expected message*, not just a failure.
 
+**Not a defect: the versionless `sbom` package.** The published SBOM also
+lists a package named `sbom` with no version
+(`SPDXRef-DocumentRoot-Directory-sbom`). An outside audit on 2026-12-20
+guessed it was our document being catalogued. It isn't. It's the root of
+what BuildKit's scanner scanned, named after the scanner's own working
+folder, and it `CONTAINS` every apk package. Docker's official `alpine:3.24`
+and `nginx:alpine` SBOMs have the same versionless `sbom` root. Nothing in
+our build produces it, so there's nothing to fix.
+
 ---
 
 ## D24 — Daily vulnerability scans, with grype
