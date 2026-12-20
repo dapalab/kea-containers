@@ -108,6 +108,21 @@
       ],
       datasourceTemplate: 'docker',
     },
+    {
+      // The commands the docs tell readers to run. Without this, image-security.md
+      // went on naming grype v0.119.0 while CI moved to v0.124.0, and it told
+      // people to verify with cosign:latest. Tag only, no digest: these are
+      // copy-paste examples. Only these two images are matched, so the docs'
+      // examples of our own tags (kea-dhcp4:3.2) are left alone. The grype
+      // entry shares its depName with GRYPE in scan.yml, so both move in one PR.
+      customType: 'regex',
+      description: 'tool images in the docs\' example commands',
+      managerFilePatterns: ['/^docs/[^/]+\\.md$/', '/^README\\.md$/', '/^SECURITY\\.md$/'],
+      matchStrings: [
+        'docker run --rm (?<depName>anchore/grype|ghcr\\.io/sigstore/cosign/cosign):(?<currentValue>v\\d[^\\s@]*)',
+      ],
+      datasourceTemplate: 'docker',
+    },
   ],
 
   packageRules: [
