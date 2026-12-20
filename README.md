@@ -87,6 +87,21 @@ servers now have their own HTTP control sockets. `kea-tools` isn't a server.
 It's the admin toolbox, and you'll need it to set up or upgrade a
 MySQL/PostgreSQL lease database.
 
+### Raspberry Pi
+
+Any Pi with a 64-bit CPU works, as long as it runs a **64-bit (arm64) OS**,
+such as Raspberry Pi OS (64-bit) or Ubuntu Server for arm64:
+
+- Pi 3, 3B+, 4, 400 and 5
+- Pi Zero 2 W
+- Compute Modules 3, 4 and 5
+
+`uname -m` prints `aarch64` on a 64-bit OS. If it prints `armv7l`, the OS is
+32-bit, even on 64-bit hardware: reinstall with a 64-bit image. 32-bit ARM
+(armv6 and armv7) isn't built, so the Pi 1, the original Pi Zero and the
+early Pi 2 aren't supported. GitHub has no runners that can build 32-bit ARM
+natively, and building Kea under emulation would take hours per image.
+
 ## Which tag?
 
 | Tag | Kea | Released | ISC support ends |
