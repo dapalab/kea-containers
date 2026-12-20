@@ -89,15 +89,25 @@ MySQL/PostgreSQL lease database.
 
 ## Which tag?
 
-- **`3.2`** is the current stable branch.
-- **`3.0-lts`** is ISC's long-term support branch. It gets fixes for longer
-  than 3.2 does, so it's a good choice if you'd rather change versions less
-  often.
+| Tag | Kea | Released | ISC support ends |
+|---|---|---|---|
+| `3.2` | 3.2.1 | Sep 2026 | Jul 2027 |
+| `3.0-lts` | 3.0.5 | Oct 2026 | Jun 2028 |
 
-Both tags are rebuilt every week to pick up Alpine security fixes. If you use
-Renovate or Dependabot, pin the digest (`kea-dhcp4:3.2@sha256:…`) and let the
-bot tell you when there's a new build. If you'd rather pin by hand, every
-build also has a tag that never changes, like `3.2.0-20260920-2244`.
+- **`3.2`** is the current stable branch.
+- **`3.0-lts`** is ISC's long-term support branch. It gets fixes for almost a
+  year longer than 3.2 does, so it's a good choice if you'd rather change
+  versions less often.
+
+Dates are from ISC's [Kea downloads page](https://www.isc.org/download/#Kea).
+"Released" is the date of the Kea version shown, not of the branch's first
+release. ISC's development branch (3.3 now) isn't built here.
+
+Both tags are rebuilt every week, and sooner when Alpine ships a fix for a
+known vulnerability in them. If you use Renovate or Dependabot, pin the
+digest (`kea-dhcp4:3.2@sha256:…`) and let the bot tell you when there's a new
+build. If you'd rather pin by hand, every build also has a tag that never
+changes, like `3.2.0-20260920-2244`.
 [Tags and updates](docs/tags-and-updates.md) has the full picture.
 
 ## Guides

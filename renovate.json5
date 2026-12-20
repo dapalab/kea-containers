@@ -135,6 +135,11 @@
       automerge: false,
       minimumReleaseAge: '3 days',
       commitMessageTopic: 'Kea {{{replace "kea-" "" depName}}}',
+      // The README's "Which tag?" table shows each branch's Kea version and
+      // its release date, which this PR doesn't update on its own.
+      prBodyNotes: [
+        "**Before merging:** update the Kea version and its release date in the README's *Which tag?* table, from https://www.isc.org/download/#Kea. Check the *ISC support ends* date while you're there.",
+      ],
     },
 
     // ---------------------------------------------------------------------
