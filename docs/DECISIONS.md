@@ -51,6 +51,7 @@ Upstream facts were checked on **2026-09-19** unless an entry says otherwise.
 | [D31](#d31--rebuild-as-soon-as-alpine-has-a-fix) | Rebuild as soon as Alpine has a fix |
 | [D32](#d32--pin-what-ci-runs-and-keep-tokens-where-theyre-used) | Pin what CI runs, and keep tokens where they're used |
 | [D33](#d33--retry-the-network-not-the-checks) | Retry the network, not the checks |
+| [D34](#d34--considered-and-not-planned) | Considered and not planned |
 
 ### A lesson that runs through all of this
 
@@ -1897,3 +1898,63 @@ subject):
 
 `build/retry.sh` has its own tests (`test/retry-test.sh`), run under bash
 and busybox `sh`, because the Dockerfile runs it under busybox.
+
+---
+
+## D34 — Considered and not planned
+
+**Decision.** The ideas below were suggested, mostly by an outside audit on
+2026-12-20 that compared this project with a popular community image. Each
+was considered and isn't planned. They're written down so they read as
+decisions rather than oversights, with what would change each one.
+
+This is a small project whose first user is its maintainer. Every addition
+below is more to build, test, secure and keep running, so each one has to
+earn that.
+
+**GitHub build attestations** (`actions/attest-build-provenance`). Every image
+already carries a cosign signature from the build workflow (D18) and
+BuildKit's signed provenance and SBOM (D23). Attestations would add a second
+way to verify, `gh attestation verify`, for people without cosign, but no new
+information. *Revisit* if users ask for it.
+
+**Running the package collector on a schedule.** `scripts/gc-packages.py` has
+the grace period it lacked at first (D17: `--min-age`, 90 days by default),
+so a scheduled run would be safe in principle. It stays manual because what it
+does can't be undone, while the cost of not running it is small: GHCR storage
+for public packages is free, and the build-up is untagged manifests that
+nobody pulls by name. On 2026-12-20 each package held about 1,070 versions
+(`kea-ctrl-agent` 530), last cleaned on 2026-09-21. Run it by hand every few months; D17 has the
+procedure. *Revisit* once it has run by hand several times without surprises,
+which is the bar D17 set.
+
+**GSS-TSIG in the DDNS image.** It's Kerberos-based, for Active Directory DNS
+(D7). Shops running AD almost always use Windows DHCP, and the few that run
+Kea against AD DNS tend to install ISC's packages on a server. Supporting it
+here would add the Kerberos libraries and a KDC dependency that CI can't
+test. *Revisit* if someone opens an issue asking for it.
+
+**32-bit ARM (armv6, armv7).** Every Pi from the Pi 3 on runs the arm64
+images with a 64-bit OS (README). GitHub has no runner that builds 32-bit ARM
+natively, and building Kea under emulation takes hours per image, against
+D11's "no emulation". *Revisit* if there's real demand, shown in issues.
+
+**A Docker Hub mirror.** GHCR is free, public and signed. A mirror is another
+registry to push to, sign, clean up, and hold credentials for. *Revisit* if
+users report not finding the project, or if a platform they use can't pull
+from GHCR.
+
+**GitHub Releases with changelogs.** The images aren't versioned on their
+own: they follow ISC's releases, and the stamped tags (D10) already identify
+every build. Release notes per Kea update would mostly copy ISC's. *Revisit*
+if people ask for notifications; Releases would be the first thing to add.
+
+**A second maintainer.** Sound advice for a project others depend on, and
+the only way branch protection could require a review from someone other than
+the author (D20). It's a personal decision about the project, not a technical
+one. *Revisit* if the project gains users who rely on it.
+
+**From the same audit's "don't copy" list, agreed.** No Debian variant: it
+would double the build matrix and the packages to keep patched. No
+development-branch builds: Renovate never proposes odd-numbered branches (D16),
+which keeps every tag a stable release. `kea-shell` stays out (D5).
