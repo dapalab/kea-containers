@@ -93,7 +93,7 @@ jobs:
           # pulled whatever was newest and handed it the App token, which
           # can write to the workflows. With a tag in it, the action uses
           # this as the whole image reference.
-          renovate-image: ghcr.io/renovatebot/renovate:45.57.0@sha256:bd340e80c21aa82141ee3d6c5514ab161cb373caa92e38dde32cf4268a26a392
+          renovate-image: ghcr.io/renovatebot/renovate:45.60.5@sha256:4e8dd3eb428d263a86c5a091135463b23e78ceb05fa91ad8f965bed57daa016f
         env:
           RENOVATE_REPOSITORIES: ${{ github.repository }}
           RENOVATE_DRY_RUN: ${{ inputs.dryRun && 'full' || '' }}
