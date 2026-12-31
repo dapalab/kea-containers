@@ -76,7 +76,7 @@ env:
   # Lint tools, pinned by tag and digest (Renovate keeps them up to date), so
   # a new release can't change what passes lint without a PR saying so. They
   # also run against the checkout.
-  HADOLINT: hadolint/hadolint:v2.18.0-alpine@sha256:5c874aeac6e98d5b796a2b77e79252f78cad4fbc4ade7a2a1cb4244f2291e6eb
+  HADOLINT: hadolint/hadolint:v2.20.0-alpine@sha256:dd1bdb0186e7a2afea2a32f3fbb06b7ae401bd498e7f115fd5c820ab0e6bb519
   ACTIONLINT: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
   SHELLCHECK: koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
 
